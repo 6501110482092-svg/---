@@ -38,13 +38,20 @@ interface HealthAiChatPanelProps {
 }
 
 function renderFormattedInline(text: string): React.ReactNode[] {
-  const parts = text.split(/(\*\*[^*]+\*\*)/g);
+  const parts = text.split(/(\*\*[^*]+\*\*|\*[^*]+\*)/g);
   return parts.map((part, idx) => {
     if (part.startsWith('**') && part.endsWith('**') && part.length > 4) {
       return (
         <strong key={idx} className="font-semibold text-slate-900">
           {part.slice(2, -2)}
         </strong>
+      );
+    }
+    if (part.startsWith('*') && part.endsWith('*') && part.length > 2) {
+      return (
+        <em key={idx} className="italic text-slate-700">
+          {part.slice(1, -1)}
+        </em>
       );
     }
     return <React.Fragment key={idx}>{part}</React.Fragment>;
@@ -61,9 +68,12 @@ function FormattedMedicalAnswer({ text }: { text: string }) {
           return <div key={index} className="h-1.5" />;
         }
 
-        // Heading lines like ### or ##
-        if (line.startsWith('### ') || line.startsWith('## ')) {
-          const cleanHeading = line.replace(/^#{2,3}\s+/, '').replace(/\*\*/g, '');
+        if (/^[-*_]{3,}$/.test(line)) {
+          return <hr key={index} className="my-2 border-slate-200" />;
+        }
+
+        if (/^#{1,4}\s+/.test(line)) {
+          const cleanHeading = line.replace(/^#{1,4}\s+/, '').replace(/\*\*/g, '');
           return (
             <h4 key={index} className="text-sm font-semibold text-slate-900 pt-2 first:pt-0">
               {cleanHeading}
@@ -71,7 +81,6 @@ function FormattedMedicalAnswer({ text }: { text: string }) {
           );
         }
 
-        // Bullet items
         if (line.startsWith('- ') || line.startsWith('* ')) {
           const content = line.slice(2);
           return (
@@ -84,7 +93,6 @@ function FormattedMedicalAnswer({ text }: { text: string }) {
           );
         }
 
-        // Numbered items
         const numberedMatch = line.match(/^(\d+\.)\s+(.*)$/);
         if (numberedMatch) {
           return (
@@ -105,9 +113,12 @@ function FormattedMedicalAnswer({ text }: { text: string }) {
 
 function stripMarkdownForPatientCopy(text: string): string {
   return text
+    .replace(/^[-*_]{3,}$/gm, '')
     .replace(/^#{1,4}\s+/gm, '')
     .replace(/\*\*([^*]+)\*\*/g, '$1')
+    .replace(/\*([^*]+)\*/g, '$1')
     .replace(/^\*\s+/gm, '- ')
+    .replace(/\n{3,}/g, '\n\n')
     .trim();
 }
 
@@ -130,7 +141,7 @@ export const HealthAiChatPanel: React.FC<HealthAiChatPanelProps> = ({
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [input, setInput] = useState('');
   const [includeLabs, setIncludeLabs] = useState(true);
-  const [useWebSearch, setUseWebSearch] = useState(true);
+  const [useWebSearch, setUseWebSearch] = useState(false);
   const [isLoading, setIsLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [copiedId, setCopiedId] = useState<string | null>(null);
@@ -157,15 +168,18 @@ export const HealthAiChatPanel: React.FC<HealthAiChatPanelProps> = ({
     if (!trimmed || isLoading) return;
 
     setErrorMsg(null);
+    const nowTime = new Date().toLocaleTimeString('th-TH', { hour: '2-digit', minute: '2-digit' });
     const userMsg: ChatMessage = {
       id: `user_${Date.now()}`,
       role: 'user',
       text: trimmed,
-      timestamp: new Date().toLocaleTimeString('th-TH', { hour: '2-digit', minute: '2-digit' }),
+      timestamp: nowTime,
     };
 
-    const nextHistory = [...messages, userMsg];
-    setMessages(nextHistory);
+    const modelId = `model_${Date.now() + 1}`;
+    const priorHistory = messages.map((m) => ({ role: m.role, text: m.text }));
+
+    setMessages((prev) => [...prev, userMsg]);
     setInput('');
     setIsLoading(true);
 
@@ -190,32 +204,117 @@ export const HealthAiChatPanel: React.FC<HealthAiChatPanelProps> = ({
           patientName,
           includeLabs,
           useWebSearch,
+          stream: true,
           labResults: labPayload,
-          history: messages.map((m) => ({ role: m.role, text: m.text })),
+          history: priorHistory,
         }),
       });
 
-      const data = (await res.json()) as {
-        answer?: string;
-        sources?: GroundingSource[];
-        usedSearchGrounding?: boolean;
-        error?: string;
-      };
+      const contentType = res.headers.get('content-type') || '';
 
-      if (!res.ok || !data.answer) {
-        throw new Error(data.error || 'ไม่สามารถรับคำตอบจากระบบ AI ได้ในขณะนี้');
+      if (contentType.includes('text/event-stream') && res.body) {
+        const reader = res.body.getReader();
+        const decoder = new TextDecoder();
+        let buffer = '';
+        let accumulated = '';
+        let modelCreated = false;
+
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          buffer += decoder.decode(value, { stream: true });
+
+          const lines = buffer.split('\n\n');
+          buffer = lines.pop() ?? '';
+
+          for (const block of lines) {
+            const dataLine = block
+              .split('\n')
+              .find((l) => l.startsWith('data: '));
+            if (!dataLine) continue;
+
+            const jsonStr = dataLine.slice(6);
+            const evt = JSON.parse(jsonStr) as {
+              type: 'chunk' | 'done' | 'error';
+              text?: string;
+              sources?: GroundingSource[];
+              usedSearchGrounding?: boolean;
+              error?: string;
+            };
+
+            if (evt.type === 'error') {
+              throw new Error(evt.error || 'เกิดข้อผิดพลาดในการสร้างคำตอบ');
+            }
+
+            if (evt.type === 'chunk' && evt.text) {
+              accumulated += evt.text;
+              if (!modelCreated) {
+                modelCreated = true;
+                setMessages((prev) => [
+                  ...prev,
+                  {
+                    id: modelId,
+                    role: 'model',
+                    text: accumulated,
+                    timestamp: new Date().toLocaleTimeString('th-TH', {
+                      hour: '2-digit',
+                      minute: '2-digit',
+                    }),
+                  },
+                ]);
+              } else {
+                setMessages((prev) =>
+                  prev.map((m) => (m.id === modelId ? { ...m, text: accumulated } : m))
+                );
+              }
+            }
+
+            if (evt.type === 'done') {
+              setMessages((prev) =>
+                prev.map((m) =>
+                  m.id === modelId
+                    ? {
+                        ...m,
+                        sources: evt.sources ?? [],
+                        usedSearchGrounding: evt.usedSearchGrounding,
+                      }
+                    : m
+                )
+              );
+            }
+          }
+        }
+
+        if (!modelCreated) {
+          throw new Error('ไม่สามารถรับคำตอบจากระบบ AI ได้ในขณะนี้');
+        }
+      } else {
+        const data = (await res.json()) as {
+          answer?: string;
+          sources?: GroundingSource[];
+          usedSearchGrounding?: boolean;
+          error?: string;
+        };
+
+        if (!res.ok || !data.answer) {
+          throw new Error(data.error || 'ไม่สามารถรับคำตอบจากระบบ AI ได้ในขณะนี้');
+        }
+
+        setMessages((prev) => [
+          ...prev,
+          {
+            id: modelId,
+            role: 'model',
+            text: data.answer!,
+            sources: data.sources ?? [],
+            usedSearchGrounding: data.usedSearchGrounding,
+            timestamp: new Date().toLocaleTimeString('th-TH', {
+              hour: '2-digit',
+              minute: '2-digit',
+            }),
+          },
+        ]);
       }
-
-      const modelMsg: ChatMessage = {
-        id: `model_${Date.now()}`,
-        role: 'model',
-        text: data.answer,
-        sources: data.sources ?? [],
-        usedSearchGrounding: data.usedSearchGrounding,
-        timestamp: new Date().toLocaleTimeString('th-TH', { hour: '2-digit', minute: '2-digit' }),
-      };
-
-      setMessages((prev) => [...prev, modelMsg]);
     } catch (err) {
       const message =
         err instanceof Error ? err.message : 'เกิดข้อผิดพลาดในการเชื่อมต่อ กรุณาลองใหม่อีกครั้ง';
@@ -315,7 +414,7 @@ export const HealthAiChatPanel: React.FC<HealthAiChatPanelProps> = ({
               onChange={(e) => setUseWebSearch(e.target.checked)}
               className="rounded border-slate-300 text-teal-700 focus:ring-teal-600"
             />
-            <span>ค้นหาข้อมูลอ้างอิงทางการแพทย์ล่าสุด (Google Search Grounding)</span>
+            <span>ค้นหาข้อมูลอ้างอิงเพิ่มเติมจากเว็บ (Google Search)</span>
           </label>
         </div>
 
