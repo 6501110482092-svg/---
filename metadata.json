@@ -1,0 +1,6 @@
+{
+  "name": "LabCare Guide — ระบบแปลผลตรวจสุขภาพและคำแนะนำคลินิก",
+  "description": "เว็บแอปพลิเคชันสำหรับแปลผลตรวจเลือดและตรวจสุขภาพเบื้องต้น พร้อมคำแนะนำทางการแพทย์ที่เข้าใจง่าย ปรับแก้ได้ และคัดลอกส่งต่อให้ผู้รับบริการได้ทันที",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
