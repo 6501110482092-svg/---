@@ -37,6 +37,34 @@ export interface AskHealthResponsePayload {
   usedSearchGrounding: boolean;
 }
 
+interface ModelAttempt {
+  model: string;
+  useThinkingLevel: boolean;
+}
+
+const MODEL_FALLBACK_CHAIN: ModelAttempt[] = [
+  { model: 'gemini-4-hydrogen', useThinkingLevel: true },
+  { model: 'gemini-3.1-flash-lite', useThinkingLevel: true },
+  { model: 'gemini-2.5-flash', useThinkingLevel: false },
+];
+
+export function resolveServerApiKey(): string | undefined {
+  const candidates = [
+    process.env.GEMINI_API_KEY,
+    process.env.GOOGLE_API_KEY,
+    process.env.GOOGLE_GENERATIVE_AI_API_KEY,
+    process.env.VITE_GEMINI_API_KEY,
+  ];
+  for (const raw of candidates) {
+    if (!raw) continue;
+    const cleaned = raw.trim().replace(/^["']|["']$/g, '');
+    if (cleaned && cleaned !== 'MY_GEMINI_API_KEY') {
+      return cleaned;
+    }
+  }
+  return undefined;
+}
+
 export function buildSystemInstruction(payload: AskHealthRequestPayload): string {
   const sexTh = payload.sex === 'female' ? 'หญิง' : 'ชาย';
   const patientLabel = payload.patientName?.trim()
@@ -73,8 +101,29 @@ ${labContextBlock}
 5. ความยาวพอดี กระชับ ชัดเจน ไม่เยิ่นเย้อ จัดรูปแบบด้วยหัวข้อและข้อย่อยที่เป็นระเบียบ`;
 }
 
+function isAuthError(err: unknown): boolean {
+  const rawMsg = err instanceof Error ? err.message : String(err);
+  const status =
+    (err as { status?: number; statusCode?: number })?.status ??
+    (err as { status?: number; statusCode?: number })?.statusCode;
+  return (
+    status === 401 ||
+    status === 403 ||
+    rawMsg.includes('API_KEY_INVALID') ||
+    rawMsg.includes('PERMISSION_DENIED') ||
+    rawMsg.includes('API key not valid')
+  );
+}
+
 export function mapFriendlyError(err: unknown): Error & { statusCode?: number } {
   const rawMsg = err instanceof Error ? err.message : String(err);
+  if (isAuthError(err)) {
+    const friendly = new Error(
+      'API Key ไม่ถูกต้องหรือถูกจำกัดสิทธิ์ กรุณาตรวจสอบค่า GEMINI_API_KEY ใหม่อีกครั้ง'
+    );
+    (friendly as Error & { statusCode?: number }).statusCode = 403;
+    return friendly;
+  }
   if (rawMsg.includes('503') || rawMsg.includes('UNAVAILABLE') || rawMsg.includes('high demand')) {
     const friendly = new Error(
       'ขณะนี้ระบบ AI มีผู้ใช้งานจำนวนมากชั่วคราว กรุณารอสักครู่แล้วกดส่งคำถามใหม่อีกครั้งครับ'
@@ -82,23 +131,19 @@ export function mapFriendlyError(err: unknown): Error & { statusCode?: number } 
     (friendly as Error & { statusCode?: number }).statusCode = 503;
     return friendly;
   }
-  if (
-    rawMsg.includes('API_KEY_INVALID') ||
-    rawMsg.includes('PERMISSION_DENIED') ||
-    rawMsg.includes('403')
-  ) {
+  if (rawMsg.includes('429') || rawMsg.includes('RESOURCE_EXHAUSTED') || rawMsg.includes('quota')) {
     const friendly = new Error(
-      'API Key ไม่ถูกต้องหรือยังไม่ได้ตั้งค่า กรุณาตรวจสอบ GEMINI_API_KEY ใน Settings > Secrets (หรือ Environment Variables บน Vercel)'
+      'ใช้งานเกินโควตาชั่วคราวของ API Key กรุณารอสักครู่แล้วลองใหม่อีกครั้งครับ'
     );
-    (friendly as Error & { statusCode?: number }).statusCode = 403;
+    (friendly as Error & { statusCode?: number }).statusCode = 429;
     return friendly;
   }
   return err instanceof Error ? err : new Error(rawMsg);
 }
 
 function getValidatedAiClient(payload: AskHealthRequestPayload) {
-  const apiKey = process.env.GEMINI_API_KEY;
-  if (!apiKey || apiKey === 'MY_GEMINI_API_KEY') {
+  const apiKey = resolveServerApiKey();
+  if (!apiKey) {
     const err = new Error(
       'ยังไม่ได้ตั้งค่า GEMINI_API_KEY บนเซิร์ฟเวอร์ กรุณาตรวจสอบค่า API Key ใน Environment / Secrets'
     );
@@ -142,7 +187,9 @@ function getValidatedAiClient(payload: AskHealthRequestPayload) {
   return { ai, systemInstruction, contents };
 }
 
-function extractSources(rawChunks: Array<{ web?: { uri?: string; title?: string } }>): GroundingSource[] {
+function extractSources(
+  rawChunks: Array<{ web?: { uri?: string; title?: string } }>
+): GroundingSource[] {
   const seenUris = new Set<string>();
   const sources: GroundingSource[] = [];
   for (const chunk of rawChunks) {
@@ -156,19 +203,6 @@ function extractSources(rawChunks: Array<{ web?: { uri?: string; title?: string 
   return sources.slice(0, 5);
 }
 
-function isCapacityError(err: unknown): boolean {
-  const msg = err instanceof Error ? err.message : String(err);
-  const status =
-    (err as { status?: number; statusCode?: number })?.status ??
-    (err as { status?: number; statusCode?: number })?.statusCode;
-  return (
-    status === 503 ||
-    msg.includes('"code":503') ||
-    msg.includes('UNAVAILABLE') ||
-    msg.includes('high demand')
-  );
-}
-
 export async function streamHealthQuestion(
   payload: AskHealthRequestPayload,
   onChunk: (text: string) => void
@@ -176,15 +210,13 @@ export async function streamHealthQuestion(
   const { ai, systemInstruction, contents } = getValidatedAiClient(payload);
   const enableSearch = payload.useWebSearch === true;
 
-  const runStream = async (modelName: string, withSearch: boolean) => {
+  const runStream = async (attempt: ModelAttempt, withSearch: boolean) => {
     const stream = await ai.models.generateContentStream({
-      model: modelName,
+      model: attempt.model,
       contents,
       config: {
         systemInstruction,
-        thinkingConfig: {
-          thinkingLevel: ThinkingLevel.LOW,
-        },
+        ...(attempt.useThinkingLevel ? { thinkingConfig: { thinkingLevel: ThinkingLevel.LOW } } : {}),
         ...(withSearch ? { tools: [{ googleSearch: {} }] } : {}),
       },
     });
@@ -214,28 +246,26 @@ export async function streamHealthQuestion(
     };
   };
 
-  try {
+  let lastError: unknown;
+  for (const attempt of MODEL_FALLBACK_CHAIN) {
     try {
-      return await runStream('gemini-4-hydrogen', enableSearch);
-    } catch (primaryErr) {
+      return await runStream(attempt, enableSearch);
+    } catch (err) {
+      if (isAuthError(err)) throw mapFriendlyError(err);
       if (enableSearch) {
         try {
-          return await runStream('gemini-4-hydrogen', false);
+          return await runStream(attempt, false);
         } catch (noSearchErr) {
-          if (isCapacityError(noSearchErr)) {
-            return await runStream('gemini-3.1-flash-lite', false);
-          }
-          throw noSearchErr;
+          if (isAuthError(noSearchErr)) throw mapFriendlyError(noSearchErr);
+          lastError = noSearchErr;
+          continue;
         }
       }
-      if (isCapacityError(primaryErr)) {
-        return await runStream('gemini-3.1-flash-lite', false);
-      }
-      throw primaryErr;
+      lastError = err;
     }
-  } catch (err) {
-    throw mapFriendlyError(err);
   }
+
+  throw mapFriendlyError(lastError);
 }
 
 export async function askHealthQuestion(
@@ -244,15 +274,13 @@ export async function askHealthQuestion(
   const { ai, systemInstruction, contents } = getValidatedAiClient(payload);
   const enableSearch = payload.useWebSearch === true;
 
-  const callModel = async (modelName: string, withSearch: boolean) => {
+  const callModel = async (attempt: ModelAttempt, withSearch: boolean) => {
     return ai.models.generateContent({
-      model: modelName,
+      model: attempt.model,
       contents,
       config: {
         systemInstruction,
-        thinkingConfig: {
-          thinkingLevel: ThinkingLevel.LOW,
-        },
+        ...(attempt.useThinkingLevel ? { thinkingConfig: { thinkingLevel: ThinkingLevel.LOW } } : {}),
         ...(withSearch ? { tools: [{ googleSearch: {} }] } : {}),
       },
     });
@@ -260,33 +288,32 @@ export async function askHealthQuestion(
 
   let response;
   let usedSearchGrounding = false;
+  let lastError: unknown;
 
-  try {
+  for (const attempt of MODEL_FALLBACK_CHAIN) {
     try {
-      response = await callModel('gemini-4-hydrogen', enableSearch);
+      response = await callModel(attempt, enableSearch);
       usedSearchGrounding = enableSearch;
-    } catch (primaryErr) {
+      break;
+    } catch (err) {
+      if (isAuthError(err)) throw mapFriendlyError(err);
       if (enableSearch) {
         try {
-          response = await callModel('gemini-4-hydrogen', false);
+          response = await callModel(attempt, false);
           usedSearchGrounding = false;
+          break;
         } catch (noSearchErr) {
-          if (isCapacityError(noSearchErr)) {
-            response = await callModel('gemini-3.1-flash-lite', false);
-            usedSearchGrounding = false;
-          } else {
-            throw noSearchErr;
-          }
+          if (isAuthError(noSearchErr)) throw mapFriendlyError(noSearchErr);
+          lastError = noSearchErr;
+          continue;
         }
-      } else if (isCapacityError(primaryErr)) {
-        response = await callModel('gemini-3.1-flash-lite', false);
-        usedSearchGrounding = false;
-      } else {
-        throw primaryErr;
       }
+      lastError = err;
     }
-  } catch (err) {
-    throw mapFriendlyError(err);
+  }
+
+  if (!response) {
+    throw mapFriendlyError(lastError);
   }
 
   const answer = (response.text ?? '').trim();

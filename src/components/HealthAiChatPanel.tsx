@@ -353,9 +353,9 @@ export const HealthAiChatPanel: React.FC<HealthAiChatPanelProps> = ({
   };
 
   return (
-    <div className="grid grid-cols-1 lg:grid-cols-[1fr_360px] gap-6 items-start">
+    <div className="grid grid-cols-1 lg:grid-cols-[minmax(0,1fr)_340px] gap-6 items-start">
       {/* Main AI Q&A Panel */}
-      <section className="bg-white rounded-xl border border-slate-200 flex flex-col min-h-[620px] max-h-[78vh]">
+      <section className="min-w-0 bg-white rounded-xl border border-slate-200 flex flex-col min-h-[600px] max-h-[78vh]">
         {/* Top Context & Options Bar */}
         <div className="px-5 py-3.5 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3">
           <div>

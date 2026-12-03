@@ -312,8 +312,8 @@ export function App() {
   return (
     <div className="min-h-screen bg-slate-50 text-slate-900 flex flex-col">
       {/* Strict 3-Zone Top Bar Contract */}
-      <header className="bg-white border-b border-slate-200 px-4 sm:px-8 py-3.5 no-print">
-        <div className="max-w-[1400px] mx-auto flex items-center justify-between gap-8">
+      <header className="bg-white border-b border-slate-200 px-4 sm:px-6 lg:px-8 py-3.5 no-print">
+        <div className="max-w-[1400px] mx-auto flex items-center justify-between gap-4 lg:gap-8">
           {/* Zone 1: Single-line wordmark */}
           <a
             href="#top"
@@ -323,7 +323,7 @@ export function App() {
           </a>
 
           {/* Zone 2: Clean single-line navigation links */}
-          <nav className="hidden md:flex items-center gap-6 text-sm font-medium text-slate-600">
+          <nav className="hidden lg:flex items-center gap-5 xl:gap-6 text-sm font-medium text-slate-600">
             <button
               type="button"
               onClick={() => {
@@ -400,9 +400,9 @@ export function App() {
               </p>
             </div>
 
-            <div className="flex flex-wrap items-center gap-2.5 shrink-0">
-              {/* Mobile mode toggle */}
-              <div className="flex md:hidden items-center gap-1 p-1 bg-slate-200/70 rounded-lg">
+            <div className="flex flex-wrap items-center gap-2.5">
+              {/* Compact mode toggle for < lg screens */}
+              <div className="flex lg:hidden items-center gap-1 p-1 bg-slate-200/70 rounded-lg">
                 <button
                   type="button"
                   onClick={() => setWorkspaceMode('labs')}
@@ -425,7 +425,7 @@ export function App() {
               <button
                 type="button"
                 onClick={() => setWorkspaceMode(workspaceMode === 'labs' ? 'ai' : 'labs')}
-                className="hidden md:inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-teal-200 bg-teal-50/70 text-xs font-semibold text-teal-800 hover:bg-teal-100/80 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                className="hidden lg:inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-teal-200 bg-teal-50/70 text-xs font-semibold text-teal-800 hover:bg-teal-100/80 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
               >
                 <MessageSquareText className="w-3.5 h-3.5 text-teal-700" />
                 <span>{workspaceMode === 'labs' ? 'ถาม AI สุขภาพ' : 'กลับหน้ากรอกผลตรวจ'}</span>
@@ -569,9 +569,9 @@ export function App() {
           />
         ) : (
           /* Two-Column Split Workspace */
-          <div className="grid grid-cols-1 lg:grid-cols-[1fr_390px] gap-6 items-start">
+          <div className="grid grid-cols-1 lg:grid-cols-[minmax(0,1fr)_360px] gap-6 items-start">
             {/* Left Column: Lab Items */}
-            <div className="space-y-4 no-print">
+            <div className="min-w-0 space-y-4 no-print">
               {filteredLabs.length > 0 ? (
                 filteredLabs.map((lab) => {
                   const entry = entries[lab.id] ?? { value: '', customAdvice: null };
